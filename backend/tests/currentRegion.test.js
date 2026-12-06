@@ -70,6 +70,30 @@ async function run() {
     await Activity.create({ ...draft, ...remote, title: 'Remote activity', host: user._id, participants: [user._id], clientRequestId: undefined });
     const feed = await call('/activities'); assert.equal(feed.status, 200); assert.equal(feed.body.length, 1);
     assert.equal(JSON.stringify(feed.body).includes('radiusKm'), false, 'device region never appears in activity payloads');
+    // The four-step wizard sends a local title excerpt and can omit every optional field.
+    for (const visibility of ['public', 'private']) {
+      const minimalDraft = {
+        title: 'Coffee and a walk by the river', description: 'Coffee and a walk by the river',
+        location: 'Perth', ...local, date: new Date(Date.now() + 86400000).toISOString(),
+        maxAttendees: 8, category: 'Other', visibility,
+        locationPrivacy: visibility, joinApproval: visibility === 'private' ? 'manual' : 'auto',
+        clientRequestId: `minimal-${visibility}-123`,
+      };
+      const minimal = await call('/activities', 'POST', minimalDraft);
+      assert.equal(minimal.status, 201, JSON.stringify(minimal.body));
+      const stored = await Activity.findById(minimal.body._id);
+      assert.equal(stored.title, minimalDraft.title);
+      assert.equal(stored.category, 'Other');
+      assert.equal(stored.costType, 'Free');
+      assert.equal(stored.endDate, undefined);
+      assert.equal(stored.coverImageAsset, undefined, 'minimal creation works with image uploads disabled');
+      assert.equal(stored.visibility, visibility);
+      assert.equal(stored.joinApproval, minimalDraft.joinApproval);
+      assert.equal((await call('/activities', 'POST', minimalDraft)).status, 200, 'minimal payload retry is idempotent');
+      assert.equal(await Activity.countDocuments({ clientRequestId: minimalDraft.clientRequestId }), 1);
+      const tooShort = await call('/activities', 'POST', { ...minimalDraft, description: 'Short', clientRequestId: `short-${visibility}-123` });
+      assert.equal(tooShort.status, 400, 'simplified flow still enforces description validation');
+    }
     assert.equal(locationIssue(null, local), 'Refresh your current device location before continuing.');
     assert.equal(insideRegion({ ...local, radiusKm: 50 }, remote), false);
     assert.equal(insideRegion({ ...local, radiusKm: 50 }, { latitude: -31.96, longitude: 115.87 }), true);
@@ -101,6 +125,9 @@ async function run() {
     assert.equal((await User.findById(user.id)).location, undefined, 'old Profile label is not retained as a current place');
     await DeviceRegion.updateOne({ _id: user.id }, { expiresAt: new Date(0) });
     assert.equal((await call('/activities', 'POST', { ...draft, clientRequestId: 'expired-region-123' })).status, 403);
+    const attempts = [];
+    for (let attempt = 0; attempt < 31; attempt++) attempts.push((await call('/activities', 'POST', { ...draft, description: 'Short' })).status);
+    assert.ok(attempts.includes(429), 'creation rate limit still applies to simplified/invalid submissions');
     console.log('PASS region, discovery, autocomplete filtering/bias, atomic cost budget, validation, publish/default-image and expiry regressions');
   } finally {
     global.fetch = originalFetch;

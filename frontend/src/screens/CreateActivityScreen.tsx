@@ -16,7 +16,8 @@ import { reportFrontendError } from '../utils/safeError';
 import { activityCategories } from '../utils/categories';
 import ActivityLocationPicker from '../components/ActivityLocationPicker';
 import type { Coordinate } from '../utils/currentRegion';
-import { ActivityAgeGroup, ageGroupOptions, combineLocalDateAndTime } from '../utils/activityFilters';
+import { activityDateKey, activityDisplayTitle } from '../utils/activityDraft';
+import { ActivityAgeGroup, combineLocalDateAndTime } from '../utils/activityFilters';
 import { ActivityDateSelector, ActivityTimeSelector, activityTimeOptions, formatActivityDate } from '../components/ActivityDateTimeSelectors';
 import { chooseActivityPhotoSource, pickActivityImage, PhotoSource } from '../utils/mediaPermissions';
 import { resolveActivityImage } from '../utils/activityAssets';
@@ -27,14 +28,10 @@ import ActivityOptionalDetails from '../components/ActivityOptionalDetails';
 const categoryOptions = activityCategories;
 
 const wizardSteps = [
-  { label: 'Title', title: 'What’s the activity called?', hint: 'Give your plan a name people will remember.' },
-  { label: 'Category', title: 'Choose a category', hint: 'Find the right home for your idea.' },
-  { label: 'Location', title: 'Where is it happening?', hint: 'A place nearby. A reason to get together.' },
-  { label: 'Date & time', title: 'When is it happening?', hint: 'Choose your date and time. End time is optional.' },
-  { label: 'Participation', title: 'Who can join?', hint: 'Set the size of your group and how people join.' },
-  { label: 'Description', title: 'Tell people about it', hint: 'Help people picture themselves there.' },
-  { label: 'Cover image', title: 'Add a cover image', hint: 'Choose a picture, or keep your category’s default.' },
-  { label: 'Review', title: 'Review your plan', hint: 'One last look before you bring people together.' },
+  { label: 'Activity', title: 'What are we doing?', hint: 'A short description is all you need. At least 20 characters.' },
+  { label: 'Where & when', title: 'Where and when?', hint: 'Choose a meeting place and a little time together.' },
+  { label: 'Participants', title: "Who's joining?", hint: 'Choose your group size and how people join.' },
+  { label: 'Publish', title: 'Anything else?', hint: 'Would you like to add more details?' },
 ];
 
 type Props = NativeStackScreenProps<RootStackParamList, 'CreateActivity'>;
@@ -48,10 +45,11 @@ export default function CreateActivityScreen({ navigation }: Props) {
   const [location, setLocation] = useState('');
   const [selectedCoordinate, setSelectedCoordinate] = useState<Coordinate>();
   const [exactAddress, setExactAddress] = useState('');
-  const [category, setCategory] = useState('Wellness');
+  const [category, setCategory] = useState('Other');
   const [vibe, setVibe] = useState('Laid-back');
   const [description, setDescription] = useState('');
-  const [date, setDate] = useState('');
+  const [initialDate] = useState(() => activityDateKey());
+  const [date, setDate] = useState(initialDate);
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
   const [maxAttendees, setMaxAttendees] = useState('8');
@@ -73,6 +71,7 @@ export default function CreateActivityScreen({ navigation }: Props) {
   const allowExit = useRef(false);
   const publishing = useRef(false);
   const pendingExit = useRef<NavigationAction>();
+  const editingFromSummary = useRef(false);
   const clientRequest = useRef<{ fingerprint: string; id: string }>();
 
   const showError = (message: string) => {
@@ -97,27 +96,31 @@ export default function CreateActivityScreen({ navigation }: Props) {
   };
 
   const validateStep = (index: number): string | undefined => {
-    if (index === 0 && title.trim().length < 3) return 'Activity title must be at least 3 characters.';
-    if (index === 1 && !categoryOptions.includes(category)) return 'Choose a category.';
-    if (index === 2 && (!location.trim() || !selectedCoordinate)) return 'Select a local place from suggestions or on the map.';
-    if (index === 3) {
+    if (index === 0 && (description.trim().length < 20 || description.trim().length > 3000)) return 'Describe your activity in 20 to 3000 characters.';
+    if (index === 1) {
+      if (!location.trim() || !selectedCoordinate) return 'Select a local place from suggestions or on the map.';
       if (!date.trim() || !startTime.trim()) return 'Date and start time are required.';
       const start = combineLocalDateAndTime(date, startTime);
-      if (!start) return 'Use a valid date (YYYY-MM-DD) and start time, such as 7:30 PM.';
+      if (!start) return 'Use a valid date and start time.';
+      if (!activityTimeOptions.some(option => option.value === startTime)) return 'Choose a start time in 30-minute intervals.';
       if (start.getTime() <= Date.now()) return 'Activity start time must be in the future.';
-      const end = endTime.trim() ? combineLocalDateAndTime(date, endTime) : undefined;
-      if (endTime.trim() && !end) return 'Use a valid end time, such as 9:30 PM.';
-      if (end && end.getTime() <= start.getTime()) return 'End time must be after start time.';
     }
-    if (index === 4 && (!Number.isInteger(Number(maxAttendees)) || Number(maxAttendees) < 2)) return 'Max participants must be at least 2.';
-    if (index === 5) {
-      if (description.trim().length < 20) return 'Description must be at least 20 characters.';
+    if (index === 2 && (!Number.isInteger(Number(maxAttendees)) || Number(maxAttendees) < 2)) return 'Max participants must be at least 2.';
+    if (index === 3) {
+      if (title.trim() && (title.trim().length < 3 || title.trim().length > 120)) return 'Custom title must be 3 to 120 characters, or leave it blank.';
+      if (!categoryOptions.includes(category)) return 'Choose a valid category.';
+      if (endTime.trim()) {
+        const start = combineLocalDateAndTime(date, startTime);
+        const end = combineLocalDateAndTime(date, endTime);
+        if (!end || !activityTimeOptions.some(option => option.value === endTime)) return 'Choose an end time in 30-minute intervals.';
+        if (!start || end.getTime() <= start.getTime()) return 'End time must be after start time.';
+      }
       if (costType === 'Paid' && (!Number.isFinite(Number(costAmount)) || Number(costAmount) <= 0)) return 'Enter a cost amount or choose Free.';
     }
     return undefined;
   };
   const firstInvalidStep = () => {
-    for (let index = 0; index < 7; index++) {
+    for (let index = 0; index < wizardSteps.length; index++) {
       const message = validateStep(index);
       if (message) return { index, message };
     }
@@ -125,10 +128,10 @@ export default function CreateActivityScreen({ navigation }: Props) {
   };
 
   const handleSubmit = async () => {
-    if (publishing.current || step !== 7) return;
+    if (publishing.current || step !== 3) return;
     setErrorMessage('');
     const invalid = firstInvalidStep();
-    if (invalid) { setStep(invalid.index); return showError(invalid.message); }
+    if (invalid) { setStep(invalid.index); if (invalid.index === 3) setMoreDetailsOpen(true); return showError(invalid.message); }
     const capacity = Number(maxAttendees);
     const activityStart = combineLocalDateAndTime(date, startTime)!;
     const activityEnd = endTime.trim() ? combineLocalDateAndTime(date, endTime) : undefined;
@@ -148,7 +151,7 @@ export default function CreateActivityScreen({ navigation }: Props) {
       const coordinate = selectedCoordinate!;
       if (!insideRegion(currentRegion, coordinate)) { showError(PASSPORT_MESSAGE); return; }
       const payload: Omit<Parameters<typeof createActivityRequest>[0], 'clientRequestId'> = {
-          title: title.trim(),
+          title: activityDisplayTitle(description, title),
           location: location.trim(),
           locationName: venueName.trim() || location.trim(),
           ...coordinate,
@@ -189,8 +192,8 @@ export default function CreateActivityScreen({ navigation }: Props) {
     }
   };
 
-  const hasDraft = Boolean(title || location || venueName || exactAddress || description || date || startTime || endTime || coverImage ||
-    category !== 'Wellness' || maxAttendees !== '8' || visibility !== 'public' || vibe !== 'Laid-back' ||
+  const hasDraft = Boolean(title || location || venueName || exactAddress || description || date !== initialDate || startTime || endTime || coverImage ||
+    category !== 'Other' || maxAttendees !== '8' || visibility !== 'public' || vibe !== 'Laid-back' ||
     ageGroup !== 'any' || costType !== 'Free' || costAmount || hostNote || cancellationPolicy);
 
   const exitWizard = () => {
@@ -210,9 +213,10 @@ export default function CreateActivityScreen({ navigation }: Props) {
     if (allowExit.current) return;
     event.preventDefault();
     if (publishing.current) return;
+    if (moreDetailsOpen) { setMoreDetailsOpen(false); return; }
     if (step > 0) { setErrorMessage(''); setStep(step - 1); }
     else { pendingExit.current = event.data.action; cancelWizard(); }
-  }), [navigation, step, hasDraft]);
+  }), [navigation, step, hasDraft, moreDetailsOpen]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || !hasDraft || typeof window === 'undefined') return;
@@ -240,23 +244,25 @@ export default function CreateActivityScreen({ navigation }: Props) {
     // Handle Android back before native-stack dismisses the screen and its draft.
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (publishing.current) return true;
-      if (step > 0) goToStep(step - 1);
+      if (moreDetailsOpen) setMoreDetailsOpen(false);
+      else if (step > 0) goToStep(step - 1);
       else cancelWizard();
       return true;
     });
     return () => subscription.remove();
-  }, [step, hasDraft, navigation]));
+  }, [step, hasDraft, navigation, moreDetailsOpen]));
   const nextStep = () => {
     const error = validateStep(step);
     if (error) { showError(error); return; }
-    goToStep(Math.min(step + 1, 7));
+    if (editingFromSummary.current) { editingFromSummary.current = false; goToStep(3); }
+    else goToStep(Math.min(step + 1, 3));
   };
-  const stepError = step === 7 ? firstInvalidStep()?.message : validateStep(step);
+  const stepError = step === 3 ? firstInvalidStep()?.message : validateStep(step);
   const previewImage = coverImage?.uri || resolveActivityImage({ category });
   const timeLabel = (value: string) => activityTimeOptions.find(option => option.value === value)?.label || value;
   const reviewGroup = (label: string, index: number, children: React.ReactNode) => <View style={styles.reviewGroup}>
     <View style={styles.reviewHeader}><Text style={styles.label}>{label}</Text>
-      <TouchableOpacity disabled={loading} accessibilityRole="button" accessibilityLabel={`Edit ${label.toLowerCase()}`} onPress={() => goToStep(index)}><Text style={styles.edit}>Edit</Text></TouchableOpacity>
+      <TouchableOpacity disabled={loading} accessibilityRole="button" accessibilityLabel={`Edit ${label.toLowerCase()}`} onPress={() => { editingFromSummary.current = true; goToStep(index); }}><Text style={styles.edit}>Edit</Text></TouchableOpacity>
     </View>{children}
   </View>;
 
@@ -266,74 +272,72 @@ export default function CreateActivityScreen({ navigation }: Props) {
         <Text style={styles.brand}>CREATE A PLAN</Text>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="Cancel creation" disabled={loading} onPress={cancelWizard} style={styles.cancel}><Text style={styles.cancelText}>Cancel</Text></TouchableOpacity>
       </View>
-      <View style={styles.progressHeader}><Text style={styles.progressText} accessibilityLiveRegion="polite">{step + 1} of 8 · {wizardSteps[step].label}</Text></View>
-      <View style={styles.progressTrack} accessibilityRole="progressbar" accessibilityLabel="Creation progress" accessibilityValue={{ min: 1, max: 8, now: step + 1 }}>
-        <View style={[styles.progressFill, { width: `${((step + 1) / 8) * 100}%` }]} />
+      <View style={styles.progressHeader}><Text style={styles.progressText} accessibilityLiveRegion="polite">{step + 1} of 4 · {wizardSteps[step].label}</Text></View>
+      <View style={styles.progressTrack} accessibilityRole="progressbar" accessibilityLabel="Creation progress" accessibilityValue={{ min: 1, max: 4, now: step + 1 }}>
+        <View style={[styles.progressFill, { width: `${((step + 1) / 4) * 100}%` }]} />
       </View>
       <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={[styles.content, step === 0 && styles.titleContent]} keyboardShouldPersistTaps="handled">
         <Animated.View key={step} style={{ opacity: transition, transform: [{ translateY: transition.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }] }}>
           <Text style={[styles.heading, compact && styles.headingCompact]} accessibilityRole="header">{wizardSteps[step].title}</Text>
           <Text style={styles.subtitle}>{wizardSteps[step].hint}</Text>
 
-          {step === 0 && <SoftTextInput accessibilityLabel="Activity title" value={title} onChangeText={setTitle} style={styles.titleInput} placeholder="Brew & Board Games" placeholderTextColor={colors.textSubtle} returnKeyType="next" onSubmitEditing={nextStep} />}
+          {step === 0 && <SoftTextInput accessibilityLabel="Description" value={description} onChangeText={setDescription} maxLength={3000}
+            style={[styles.titleInput, styles.textArea]} placeholder="Coffee and a walk by the river" placeholderTextColor={colors.textSubtle} multiline />}
 
-          {step === 1 && <View style={styles.categoryGrid}>{categoryOptions.map(option => <ChoiceCard key={option} label={option} selected={category === option} onPress={() => setCategory(option)} style={styles.category} />)}</View>}
-
-          {step === 2 && <>
-            <Text style={styles.label}>Location *</Text><ActivityLocationPicker token={token} value={location} selected={selectedCoordinate}
+          {step === 1 && <>
+            <Text style={styles.label}>Meeting location</Text><ActivityLocationPicker token={token} value={location} selected={selectedCoordinate}
               onChangeText={value => { setLocation(value); setSelectedCoordinate(undefined); }}
               onSelect={place => { setLocation(place.label); setVenueName(place.name); setSelectedCoordinate({ latitude: place.latitude, longitude: place.longitude }); }} />
-            <Text style={styles.label}>Venue name</Text><SoftTextInput accessibilityLabel="Venue name" value={venueName} onChangeText={setVenueName} style={styles.input} placeholder="e.g. Shadow Wine Bar" placeholderTextColor={colors.textSubtle} />
-            <Text style={styles.label}>Meeting point</Text><SoftTextInput accessibilityLabel="Meeting point" value={exactAddress} onChangeText={setExactAddress} style={styles.input} placeholder="Street address or easy place to meet" placeholderTextColor={colors.textSubtle} />
-          </>}
-
-          {step === 3 && <>
+            <View style={styles.quickDates}>{[0, 1].map(offset => {
+              const day = new Date(); day.setDate(day.getDate() + offset);
+              const value = activityDateKey(day);
+              return <ChoiceCard key={offset} label={offset ? 'Tomorrow' : 'Today'} selected={date === value} onPress={() => setDate(value)} style={styles.quickDate} />;
+            })}</View>
             <ActivityDateSelector value={date} onChange={setDate} />
-            <View style={[styles.timeRow, compact && styles.timeColumn]}>
-              <View style={styles.column}><ActivityTimeSelector label="Start time" value={startTime} onChange={setStartTime} /></View>
-              <View style={styles.column}><ActivityTimeSelector label="End time" value={endTime} onChange={setEndTime} optional /></View>
-            </View>
+            <ActivityTimeSelector label="Start time" value={startTime} onChange={setStartTime} />
           </>}
 
-          {step === 4 && <>
+          {step === 2 && <>
             <ParticipantStepper value={maxAttendees} onChange={setMaxAttendees} />
             {(['public', 'private'] as const).map(value => <ChoiceCard key={value} label={value === 'public' ? 'Public activity' : 'Private activity'} selected={visibility === value} onPress={() => setVisibility(value)} style={styles.privacy}
               description={value === 'public' ? 'Anyone nearby can discover and join immediately.' : 'People send a request first. You approve or decline before chat unlocks.'} />)}
           </>}
 
-          {step === 5 && <>
-            <Text style={styles.label}>Description * · min 20 characters</Text><SoftTextInput accessibilityLabel="Description" value={description} onChangeText={setDescription} style={[styles.input, styles.textArea]} placeholder="Tell people what makes this plan special." placeholderTextColor={colors.textSubtle} multiline />
-            <TouchableOpacity style={styles.detailsToggle} accessibilityRole="button" accessibilityState={{ expanded: moreDetailsOpen }} onPress={() => setMoreDetailsOpen(value => !value)}><Text style={styles.detailsText}>More details</Text><Ionicons name={moreDetailsOpen ? 'chevron-up' : 'chevron-down'} size={18} color={colors.textMuted} /></TouchableOpacity>
-            {moreDetailsOpen && <ActivityOptionalDetails vibe={vibe} onVibeChange={setVibe} ageGroup={ageGroup} onAgeGroupChange={setAgeGroup}
-              costType={costType} onCostTypeChange={setCostType} costAmount={costAmount} onCostAmountChange={setCostAmount}
-              hostNote={hostNote} onHostNoteChange={setHostNote} cancellationPolicy={cancellationPolicy} onCancellationChange={setCancellationPolicy} />}
-          </>}
-
-          {step === 6 && <>
+          {step === 3 && <>
+            <TouchableOpacity style={styles.detailsToggle} accessibilityRole="button" accessibilityLabel="Add more details" accessibilityState={{ expanded: moreDetailsOpen }} onPress={() => setMoreDetailsOpen(value => !value)}>
+              <Text style={styles.detailsText}>{moreDetailsOpen ? 'Hide optional details' : 'Add more details'}</Text><Ionicons name={moreDetailsOpen ? 'chevron-up' : 'add'} size={20} color={colors.primary} />
+            </TouchableOpacity>
+            {moreDetailsOpen && <View testID="activity-optional-details">
+              <Text style={styles.label}>Custom title (optional)</Text><SoftTextInput accessibilityLabel="Custom title" value={title} onChangeText={setTitle} maxLength={120} style={styles.input} placeholder={activityDisplayTitle(description)} />
+              <Text style={styles.label}>Category</Text><View style={styles.categoryGrid}>{categoryOptions.map(option => <ChoiceCard key={option} label={option} selected={category === option} onPress={() => setCategory(option)} style={styles.category} />)}</View>
+              <Text style={styles.label}>Cover picture (optional)</Text>
             <View style={styles.cover}><Image accessibilityLabel="Activity cover preview" source={{ uri: previewImage }} style={styles.coverImage} />{!coverImage && <View style={styles.defaultBadge}><Text style={styles.badgeText}>{category} default</Text></View>}</View>
             <View style={styles.coverActions}><TouchableOpacity style={styles.secondary} accessibilityRole="button" disabled={imagePicking} onPress={() => chooseActivityPhotoSource(selectActivityImage)}><Text style={styles.secondaryText}>{imagePicking ? 'Preparing picture…' : coverImage ? 'Change picture' : 'Choose picture'}</Text></TouchableOpacity>
               {coverImage && <TouchableOpacity style={styles.secondary} accessibilityRole="button" disabled={imagePicking} onPress={() => setCoverImage(undefined)}><Text style={styles.removeText}>Remove</Text></TouchableOpacity>}
             </View>
+              <ActivityTimeSelector label="End time" value={endTime} onChange={setEndTime} optional />
+              <Text style={styles.label}>Venue name (optional)</Text><SoftTextInput accessibilityLabel="Venue name" value={venueName} onChangeText={setVenueName} maxLength={120} style={styles.input} placeholder="Venue name" />
+              <Text style={styles.label}>Meeting point (optional)</Text><SoftTextInput accessibilityLabel="Meeting point" value={exactAddress} onChangeText={setExactAddress} maxLength={240} style={styles.input} placeholder="Where to meet when you arrive" />
+              <ActivityOptionalDetails vibe={vibe} onVibeChange={setVibe} ageGroup={ageGroup} onAgeGroupChange={setAgeGroup}
+                costType={costType} onCostTypeChange={setCostType} costAmount={costAmount} onCostAmountChange={setCostAmount}
+                hostNote={hostNote} onHostNoteChange={setHostNote} cancellationPolicy={cancellationPolicy} onCancellationChange={setCancellationPolicy} />
+              <TouchableOpacity style={styles.secondary} accessibilityRole="button" accessibilityLabel="Done with details" onPress={() => { setMoreDetailsOpen(false); scroll.current?.scrollTo({ y: 0, animated: true }); }}><Text style={styles.detailsText}>Done with details</Text></TouchableOpacity>
+            </View>}
+            {!moreDetailsOpen && <View testID="activity-publish-summary">
+              {reviewGroup('Activity', 0, <><Text style={styles.reviewTitle}>{activityDisplayTitle(description, title)}</Text>{title.trim() ? <Text style={styles.helper}>{description.trim()}</Text> : null}</>)}
+              {reviewGroup('Where and when', 1, <><Text style={styles.reviewValue}>{location.trim()}</Text><Text style={styles.helper}>{formatActivityDate(date)} · {timeLabel(startTime)}{endTime ? ` – ${timeLabel(endTime)}` : ''} · Local time</Text></>)}
+              {reviewGroup('Participants', 2, <Text style={styles.reviewValue}>{maxAttendees} participants · {visibility === 'private' ? 'Private activity' : 'Public activity'}</Text>)}
+            </View>}
           </>}
 
-          {step === 7 && <>
-            <Image accessibilityLabel="Review cover image" source={{ uri: previewImage }} style={styles.reviewCover} />
-            {reviewGroup('Title', 0, <Text style={styles.reviewTitle}>{title.trim()}</Text>)}
-            {reviewGroup('Category', 1, <Text style={styles.reviewValue}>{category}</Text>)}
-            {reviewGroup('Location', 2, <><Text style={styles.reviewValue}>{location.trim()}</Text>{venueName.trim() ? <Text style={styles.helper}>{venueName.trim()}</Text> : null}{exactAddress.trim() ? <Text style={styles.helper}>{exactAddress.trim()}</Text> : null}</>)}
-            {reviewGroup('Date and time', 3, <><Text style={styles.reviewValue}>{formatActivityDate(date)}</Text><Text style={styles.helper}>{timeLabel(startTime)}{endTime ? ` – ${timeLabel(endTime)}` : ' · No end time'}</Text><Text style={styles.helper}>Local time</Text></>)}
-            {reviewGroup('Participation', 4, <Text style={styles.reviewValue}>{maxAttendees} participants · {visibility === 'private' ? 'Private activity' : 'Public activity'}</Text>)}
-            {reviewGroup('Description and details', 5, <><Text style={styles.reviewValue}>{description.trim()}</Text><Text style={styles.helper}>{vibe} · {ageGroupOptions.find(option => option.value === ageGroup)?.label} · {costType === 'Paid' ? `AUD ${costAmount}` : 'Free'}</Text>{hostNote.trim() ? <Text style={styles.helper}>Host note: {hostNote.trim()}</Text> : null}{cancellationPolicy.trim() ? <Text style={styles.helper}>Cancellation note: {cancellationPolicy.trim()}</Text> : null}</>)}
-            {reviewGroup('Cover image', 6, <Text style={styles.helper}>{coverImage ? 'Your chosen picture' : `${category} category default`}</Text>)}
-          </>}
         </Animated.View>
       </ScrollView>
       <View style={styles.footer}>
-        <Text style={[styles.validationHint, errorMessage ? styles.error : undefined]} accessibilityRole={errorMessage ? 'alert' : undefined} accessibilityLiveRegion="polite">{errorMessage || stepError || (step === 7 ? 'Ready when you are.' : 'Your details stay with you as you go.')}</Text>
+        <Text style={[styles.validationHint, errorMessage ? styles.error : undefined]} accessibilityRole={errorMessage ? 'alert' : undefined} accessibilityLiveRegion="polite">{errorMessage || stepError || (step === 3 ? 'Optional details can be skipped.' : 'Your details stay with you as you go.')}</Text>
         <View style={styles.footerActions}>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Back" disabled={loading || imagePicking} style={styles.back} onPress={() => step > 0 ? goToStep(step - 1) : cancelWizard()}><Ionicons name="arrow-back" size={18} color={colors.text} /><Text style={styles.secondaryText}>Back</Text></TouchableOpacity>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel={step === 7 ? 'Publish plan' : 'Next'} accessibilityState={{ disabled: Boolean(stepError) || loading || imagePicking, busy: loading }} disabled={Boolean(stepError) || loading || imagePicking} style={[styles.primary, (Boolean(stepError) || loading || imagePicking) && styles.disabled]} onPress={step === 7 ? handleSubmit : nextStep}>
-            <Text style={styles.primaryText}>{loading ? 'Publishing...' : step === 7 ? 'Publish plan' : 'Next'}</Text><Ionicons name="arrow-forward" size={18} color={colors.primaryText} />
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Back" disabled={loading || imagePicking} style={styles.back} onPress={() => { if (moreDetailsOpen) setMoreDetailsOpen(false); else if (step > 0) goToStep(step - 1); else cancelWizard(); }}><Ionicons name="arrow-back" size={18} color={colors.text} /><Text style={styles.secondaryText}>Back</Text></TouchableOpacity>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={step === 3 ? 'Publish activity' : 'Next'} accessibilityState={{ disabled: Boolean(stepError) || loading || imagePicking, busy: loading }} disabled={Boolean(stepError) || loading || imagePicking} style={[styles.primary, (Boolean(stepError) || loading || imagePicking) && styles.disabled]} onPress={step === 3 ? handleSubmit : nextStep}>
+            <Text style={styles.primaryText}>{loading ? 'Publishing...' : step === 3 ? 'Publish activity' : 'Next'}</Text><Ionicons name="arrow-forward" size={18} color={colors.primaryText} />
           </TouchableOpacity>
         </View>
       </View>
@@ -362,12 +366,13 @@ const styles = StyleSheet.create({
   label: { color: colors.textMuted, fontSize: 12, fontWeight: '700', marginTop: 18, marginBottom: 10 },
   input: { color: colors.text, backgroundColor: colors.surfaceSoft, borderRadius: 20, padding: 18, minHeight: 60, fontSize: 17 }, textArea: { minHeight: 170, textAlignVertical: 'top', lineHeight: 25 },
   categoryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 }, category: { width: '47.5%', minHeight: 100 },
+  quickDates: { flexDirection: 'row', gap: 12, marginTop: 20, marginBottom: 12 }, quickDate: { flex: 1, minHeight: 64 },
   timeRow: { flexDirection: 'row', gap: 16 }, timeColumn: { flexDirection: 'column', gap: 0 }, column: { flex: 1 },
   privacy: { marginBottom: 14 },
   helper: { color: colors.textMuted, fontSize: 14, lineHeight: 23, marginTop: 6 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 58, marginTop: 18 }, detailsText: { color: colors.text, fontSize: 15, fontWeight: '700' },
   cover: { aspectRatio: 16 / 9, borderRadius: 18, overflow: 'hidden', backgroundColor: colors.surface }, coverImage: { width: '100%', height: '100%' }, defaultBadge: { position: 'absolute', bottom: 12, left: 12, backgroundColor: 'rgba(0,0,0,0.7)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 }, badgeText: { color: colors.text, fontSize: 12 }, coverActions: { flexDirection: 'row', gap: 12, marginTop: 20 },
-  reviewCover: { width: '100%', aspectRatio: 16 / 9, borderRadius: 18, backgroundColor: colors.surface }, reviewGroup: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border }, reviewHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 }, edit: { color: colors.textMuted, fontSize: 12, paddingVertical: 12, paddingLeft: 12 }, reviewTitle: { color: colors.text, fontSize: 25, fontWeight: '800', marginBottom: 12 }, reviewValue: { color: colors.text, fontSize: 16, lineHeight: 25, marginBottom: 10 },
+  reviewCover: { width: '100%', aspectRatio: 16 / 9, borderRadius: 18, backgroundColor: colors.surface }, reviewGroup: { paddingVertical: 4 }, reviewHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 }, edit: { color: colors.textMuted, fontSize: 12, paddingVertical: 12, paddingLeft: 12 }, reviewTitle: { color: colors.text, fontSize: 25, fontWeight: '800', marginBottom: 12 }, reviewValue: { color: colors.text, fontSize: 16, lineHeight: 25, marginBottom: 10 },
   footer: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 24, paddingTop: 12, paddingBottom: 18 }, validationHint: { minHeight: 34, color: colors.textSubtle, fontSize: 12, lineHeight: 18, paddingBottom: 10 }, footerActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
   back: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 54, paddingRight: 14 }, primary: { flex: 1, minHeight: 54, borderRadius: 999, paddingHorizontal: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, backgroundColor: colors.primary }, primaryText: { color: colors.primaryText, fontSize: 15, fontWeight: '900' }, disabled: { opacity: 0.35 },
   secondary: { minHeight: 48, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' }, secondaryText: { color: colors.text, fontSize: 14, fontWeight: '700' }, removeText: { color: colors.danger, fontSize: 14, fontWeight: '700' }, error: { color: colors.danger, lineHeight: 22, marginBottom: 20 },
